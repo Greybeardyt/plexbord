@@ -272,11 +272,15 @@
     }, () => saveEnh());
     const vividCheck = check('Vivid colour', enhSettings.vivid, on => { enhSettings.vivid = on; enhanceSettingsChanged(); saveEnh(); });
 
+    const plainCheck = check('Chrome-style popout', enhSettings.plain, on => { enhSettings.plain = on; saveEnh(); });
+    const plainHint = document.createElement('div'); plainHint.className = 'plex-float-hint';
+    plainHint.textContent = 'Sharpened picture in Chrome’s own popout: no extra title bar, play/pause only. Applies next time you pop out.';
+
     const shot = document.createElement('button');
     shot.type = 'button'; shot.className = 'plex-float-action'; shot.textContent = 'Save screenshot';
     shot.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); screenshot(); });
 
-    panel.append(title, boostRow, boostSlider, sleepyCheck.label, sleepyHint, enhCheck.label, enhRow, enhSlider, vividCheck.label, shot);
+    panel.append(title, boostRow, boostSlider, sleepyCheck.label, sleepyHint, enhCheck.label, enhRow, enhSlider, vividCheck.label, plainCheck.label, plainHint, shot);
     document.body.append(panel);
     placeBelow(panel, toolsBtn);
     toolsBtn.setAttribute('aria-expanded', 'true');
@@ -534,10 +538,10 @@
   // Off = no canvas, no loop, no style changes. On = a WebGL2 canvas drawn over the video, paced by
   // requestVideoFrameCallback, so it only works when a new frame arrives. Cross-origin video can't
   // be read by WebGL; then a lighter SVG sharpen filter is used. A breaker turns it off if too slow.
-  const enhSettings = { strength: 0.5, vivid: false };
+  const enhSettings = { strength: 0.5, vivid: false, plain: false };   // plain: use Chrome's own popout window (no Plexbord window)
   let enh = null;
   const enhAttaches = [];
-  function saveEnh() { try { chrome.storage.local.set({ [ENH_KEY]: { strength: enhSettings.strength, vivid: enhSettings.vivid } }); } catch {} }
+  function saveEnh() { try { chrome.storage.local.set({ [ENH_KEY]: { strength: enhSettings.strength, vivid: enhSettings.vivid, plain: enhSettings.plain } }); } catch {} }
   const VS = `#version 300 es
 in vec2 p; out vec2 uv;
 void main(){ uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5); gl_Position = vec4(p, 0.0, 1.0); }`;
@@ -602,6 +606,7 @@ void main(){
       try { const lose = e.gl && e.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); } catch {}
       e.canvas.remove();
     }
+    if (e.ph) placeholderShow(e, false);
     if (e.svg) e.svg.remove();
     if (e.video) {
       if (e.mode === 'gl' && e.video.style.opacity !== e.prevOpacity) e.video.style.opacity = e.prevOpacity;
@@ -661,6 +666,9 @@ void main(){
     } else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, v);
     const cw = r.canvas.width, ch = r.canvas.height, vw = v.videoWidth, vh = v.videoHeight;
     let w = cw, h = ch;
+    // 'soft' (popout window): letterbox, except when the window is within a few percent of the video's
+    // shape, where it fills the window and trims a sliver, so no thin black strip is ever visible.
+    if (fit === 'soft') { const kc = Math.min(cw / vw, ch / vh), kv = Math.max(cw / vw, ch / vh); fit = kv / kc <= 1.06 ? 'cover' : 'contain'; }
     if (fit !== 'fill') { const k = fit === 'cover' ? Math.max(cw / vw, ch / vh) : Math.min(cw / vw, ch / vh); w = Math.round(vw * k); h = Math.round(vh * k); }
     gl.viewport(0, 0, cw, ch); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
     gl.viewport(Math.round((cw - w) / 2), Math.round((ch - h) / 2), w, h);
@@ -733,24 +741,59 @@ void main(){
     if (w * h > cap) { const k = Math.sqrt(cap / (w * h)); w = Math.round(w * k); h = Math.round(h * k); }
     if (c.width !== w) c.width = w;
     if (c.height !== h) c.height = h;
-    const st = `position:absolute;left:${v.offsetLeft}px;top:${v.offsetTop}px;width:${v.offsetWidth}px;height:${v.offsetHeight}px;pointer-events:none;z-index:${getComputedStyle(v).zIndex === 'auto' ? 'auto' : getComputedStyle(v).zIndex};background:#000;`;
+    const st = `position:absolute;left:${v.offsetLeft}px;top:${v.offsetTop}px;width:${v.offsetWidth}px;height:${v.offsetHeight}px;pointer-events:none;z-index:${getComputedStyle(v).zIndex === 'auto' ? 'auto' : getComputedStyle(v).zIndex};background:#000;${e.hidden ? 'visibility:hidden;' : ''}`;
     if (c.style.cssText !== st) c.style.cssText = st;
     e.boxKey = v.offsetLeft + ',' + v.offsetTop + ',' + v.offsetWidth + ',' + v.offsetHeight;
     e.fit = getComputedStyle(v).objectFit;
+    if (e.ph) placeholderPlace(e);
+  }
+  // "Playing in popout" card over the tab video while the enhanced popout is open (1.2.2). It covers
+  // exactly the video's box (same geometry as the canvas) and only the button takes clicks, so Plex's
+  // own controls and click-to-pause keep working underneath. The video element itself stays where it
+  // is, playing with its audio, just invisible (opacity 0).
+  function placeholderPlace(e) {
+    const v = e.video, ph = e.ph;
+    const z = getComputedStyle(v).zIndex;
+    const st = `position:absolute;left:${v.offsetLeft}px;top:${v.offsetTop}px;width:${v.offsetWidth}px;height:${v.offsetHeight}px;z-index:${z === 'auto' ? 'auto' : z};background:#0b0b0d;pointer-events:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:#c9c9cf;font:600 16px/1.3 system-ui,sans-serif;text-align:center;user-select:none;`;
+    if (ph.style.cssText !== st) ph.style.cssText = st;
+  }
+  function placeholderShow(e, on) {
+    if (on && !e.ph) {
+      const ph = document.createElement('div');
+      ph.id = 'plex-float-popout-note'; ph.setAttribute('aria-hidden', 'true');
+      const t = document.createElement('div'); t.textContent = 'Playing in popout'; t.style.cssText = 'font-size:18px;color:#e5e5ea';
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Back to tab';
+      b.style.cssText = 'pointer-events:auto;cursor:pointer;appearance:none;border:1px solid #ffffff30;border-radius:6px;background:#ffffff12;color:#eee;padding:7px 14px;font:600 13px/1.2 system-ui,sans-serif;';
+      b.addEventListener('click', ev => { ev.stopPropagation(); popTeardown(); });
+      ph.append(t, b);
+      e.ph = ph;
+      e.video.parentElement.insertBefore(ph, e.canvas.nextSibling);
+      placeholderPlace(e);
+      // Keep the card on the video if the player is resized while popped out (event based, no polling).
+      if (typeof ResizeObserver === 'function') { e.ro = new ResizeObserver(() => { if (enh === e && e.ph) { enhancePlace(); } }); e.ro.observe(e.video); }
+    } else if (!on && e.ph) {
+      try { if (e.ro) e.ro.disconnect(); } catch {}
+      e.ro = null; e.ph.remove(); e.ph = null;
+    }
   }
   function enhanceDraw() {
     const e = enh;
     if (!e || e.mode !== 'gl') return;
     const v = e.video;
-    // While popped out (native window or Plexbord's enhanced popout), show the plain video in the
-    // tab again and skip drawing here; the enhanced popout draws for itself.
-    const pip = document.pictureInPictureElement === v || !!pop;
+    // While popped out the tab does not draw. Native video popout: show the plain <video> again so
+    // Chrome's own "playing in picture-in-picture" notice shows. Plexbord's enhanced popout (1.2.2):
+    // the tab shows a dark "Playing in popout" card instead; the video stays in place (audio keeps
+    // playing from it) but invisible, and the tab canvas stays hidden and idle.
+    const native = document.pictureInPictureElement === v;
+    const popped = !!pop && !native;
+    const pip = native || popped;
     if (pip !== e.hidden) {
       e.hidden = pip;
       e.canvas.style.visibility = pip ? 'hidden' : 'visible';
     }
-    const wantOpacity = pip ? e.prevOpacity : '0';
+    const wantOpacity = native ? e.prevOpacity : '0';
     if (v.style.opacity !== wantOpacity) v.style.opacity = wantOpacity;
+    if (!!e.ph !== popped) placeholderShow(e, popped);
     if (pip || !v.videoWidth) return;
     const t0 = performance.now();
     try { glDraw(e, v, e.fit); }
@@ -814,11 +857,11 @@ void main(){
     back: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M13 4h7v7M20 4l-9 9M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
   };
   const POP_CSS = `
-html,body{margin:0;height:100%;background:#000;overflow:hidden;color:#eee;font:12px/1.3 system-ui,sans-serif;user-select:none}
-#stage{position:absolute;inset:0;background:#000}
-canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block}
-.bar{position:absolute;left:0;right:0;bottom:0;padding:22px 10px 8px;box-sizing:border-box;background:linear-gradient(transparent,rgba(0,0,0,.8));opacity:0;transition:opacity .2s;display:flex;flex-direction:column;gap:2px}
-body:hover .bar,body.paused .bar{opacity:1}
+html,body{margin:0;padding:0;border:0;width:100%;height:100%;background:#000;overflow:hidden;color:#eee;color-scheme:dark;font:12px/1.3 system-ui,sans-serif;user-select:none}
+#stage{position:fixed;left:0;top:0;right:0;bottom:0;margin:0;padding:0;background:#000;overflow:hidden}
+canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block;border:0;margin:0;padding:0;background:#000}
+.bar{position:absolute;left:0;right:0;bottom:0;padding:22px 10px 8px;box-sizing:border-box;background:linear-gradient(transparent,rgba(0,0,0,.8));opacity:0;visibility:hidden;pointer-events:none;transition:opacity .2s,visibility 0s linear .2s;display:flex;flex-direction:column;gap:2px}
+body:hover .bar{opacity:1;visibility:visible;pointer-events:auto;transition:opacity .2s,visibility 0s}
 .row{display:flex;align-items:center;gap:6px;min-width:0}
 .sp{flex:1}
 button{appearance:none;border:0;background:transparent;color:#eee;border-radius:5px;height:28px;min-width:28px;padding:0 6px;font:600 12px system-ui,sans-serif;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px}
@@ -889,6 +932,14 @@ input[type=range]{accent-color:#e5a00d;margin:0;cursor:pointer;min-width:0}
     p.onKick = () => { p.dirty = true; popKick(p); };
     for (const t of POP_EVENTS) v.addEventListener(t, p.onSync);
     for (const t of POP_KICK_EVENTS) v.addEventListener(t, p.onKick);
+    // The tab's video is invisible while the enhanced popout is open. Chrome presents frames for an
+    // invisible video only in slow batches (about 4 a second) unless something is waiting for them, so
+    // keep one frame callback waiting on it. It only wakes the popout loop; the drawing itself
+    // still happens in the popout window's own animation frame.
+    if (p.win && v.requestVideoFrameCallback) {
+      const onFrame = () => { p.vcb = 0; if (pop !== p || p.v !== v) return; popKick(p); p.vcb = v.requestVideoFrameCallback(onFrame); };
+      p.vcb = v.requestVideoFrameCallback(onFrame);
+    }
     if (p.proxy) {
       p.onSrcPause = () => { if (!p.proxy.paused) p.proxy.pause(); };
       p.onSrcPlay = () => { if (p.proxy.paused) p.proxy.play().catch(() => {}); };
@@ -899,6 +950,7 @@ input[type=range]{accent-color:#e5a00d;margin:0;cursor:pointer;min-width:0}
     const v = p.v; if (!v) return;
     for (const t of POP_EVENTS) v.removeEventListener(t, p.onSync);
     for (const t of POP_KICK_EVENTS) v.removeEventListener(t, p.onKick);
+    if (p.vcb) { try { v.cancelVideoFrameCallback(p.vcb); } catch {} p.vcb = 0; }
     if (p.proxy) { v.removeEventListener('pause', p.onSrcPause); v.removeEventListener('play', p.onSrcPlay); }
   }
   function popPlace(p) {
@@ -920,7 +972,7 @@ input[type=range]{accent-color:#e5a00d;margin:0;cursor:pointer;min-width:0}
     const v = p.v;
     if (!v.videoWidth) return true;
     const t0 = performance.now();
-    try { glDraw(p.r, v, p.win ? 'contain' : 'fill'); }
+    try { glDraw(p.r, v, p.win ? 'soft' : 'fill'); }
     catch { enhanceDisable('Enhance turned off: this video can’t be read.'); return false; }
     if (p.track && p.track.requestFrame) p.track.requestFrame();
     const dt = performance.now() - t0;
@@ -970,7 +1022,7 @@ input[type=range]{accent-color:#e5a00d;margin:0;cursor:pointer;min-width:0}
   function popTeardown() {
     const p = pop; if (!p) return;
     pop = null;
-    popCancelLoops(p); popUnbind(p);
+    popCancelLoops(p); popUnbind(p); try { if (p.win) p.win.clearTimeout(p.fitTimer); } catch {}
     try { removeEventListener('visibilitychange', p.onVis); document.removeEventListener('visibilitychange', p.onVis); } catch {}
     try { const lose = p.r && p.r.gl && p.r.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); } catch {}
     if (p.win) { try { p.win.removeEventListener('pagehide', p.onHide); p.win.close(); } catch {} }
@@ -978,7 +1030,7 @@ input[type=range]{accent-color:#e5a00d;margin:0;cursor:pointer;min-width:0}
       try { if (document.pictureInPictureElement === p.proxy) document.exitPictureInPicture().catch(() => {}); } catch {}
       try { p.proxy.pause(); p.stream && p.stream.getTracks().forEach(t => t.stop()); p.proxy.srcObject = null; p.proxy.remove(); } catch {}
     }
-    // Back in the tab: show the sharpened canvas again.
+    // Back in the tab: remove the "Playing in popout" card and show the sharpened canvas again.
     if (enh && enh.mode === 'gl') { enhanceDraw(); enhanceKick(enh.video); }
     refreshToolsUI();
     state();
@@ -989,6 +1041,7 @@ input[type=range]{accent-color:#e5a00d;margin:0;cursor:pointer;min-width:0}
     popUnbind(p); popBind(p, v);
     p.lastFrames = -1; p.dirty = true; p.placeDirty = true;
     popSync(p); popKick(p);
+    if (p.win) { try { p.win.clearTimeout(p.fitTimer); p.fitTimer = p.win.setTimeout(() => { if (pop === p) popFitWindow(p); }, 500); } catch {} }
   }
   function popHandlers(getP) {
     const V = () => { const p = getP(); return p && p.v; };
@@ -1005,6 +1058,20 @@ input[type=range]{accent-color:#e5a00d;margin:0;cursor:pointer;min-width:0}
       }
     };
   }
+  // Make the popout window the same shape as the video (like the native popout, which locks its aspect
+  // ratio). Chrome may round or clamp the requested size, and the user can drag it to any shape; where
+  // the browser lets us (it needs a recent click), nudge the height to match. Each user resize gets at
+  // most one correction, and we give up quietly if Chrome refuses.
+  function popFitWindow(p) {
+    const win = p.win, v = p.v;
+    if (!win || !v || !v.videoWidth || p.noFit) return;
+    const a = v.videoWidth / v.videoHeight;
+    const iw = win.innerWidth, ih = win.innerHeight;
+    if (!iw || !ih || Math.abs(iw / ih - a) / a < 0.005) return;
+    const dh = Math.round(iw / a) - ih;
+    if (!dh) return;
+    try { win.resizeBy(0, dh); } catch { p.noFit = true; }
+  }
   async function openDocPip(v) {
     const aspect = (v.videoWidth || 16) / (v.videoHeight || 9);
     let w = Math.min(640, Math.round((screen.availWidth || 1280) * 0.4)); w = Math.max(w, 360);
@@ -1019,7 +1086,11 @@ input[type=range]{accent-color:#e5a00d;margin:0;cursor:pointer;min-width:0}
       p = { win, ui, r, v: null, raf: 0, cb: 0, timer: 0, dirty: true, placeDirty: true, lastFrames: -1, times: [], frames: 0, seeking: false };
       p.onHide = () => { if (pop === p) { popTeardown(); } };
       win.addEventListener('pagehide', p.onHide);
-      win.addEventListener('resize', () => { if (pop === p) { p.placeDirty = true; popKick(p); } });
+      win.addEventListener('resize', () => {
+        if (pop !== p) return;
+        p.placeDirty = true; popKick(p);
+        win.clearTimeout(p.fitTimer); p.fitTimer = win.setTimeout(() => { if (pop === p) popFitWindow(p); }, 250);
+      });
       return p;
     } catch (e) { try { win.close(); } catch {} return null; }
   }
@@ -1056,8 +1127,9 @@ input[type=range]{accent-color:#e5a00d;margin:0;cursor:pointer;min-width:0}
       p.onVis = () => { if (pop !== p) return; popCancelLoops(p); p.dirty = true; popKick(p); };
       document.addEventListener('visibilitychange', p.onVis);
     }
-    enhanceDraw();                                   // hides the tab canvas, shows the plain video
+    enhanceDraw();                                   // hides the tab canvas and video, shows the "Playing in popout" card
     popSync(p); popKick(p);
+    if (p.win) { p.placeDirty = true; popFitWindow(p); }
     refreshToolsUI();
   }
   // Called from Float (button, toolbar, shortcut) when Enhance is on. Returns true when the enhanced
@@ -1069,13 +1141,13 @@ input[type=range]{accent-color:#e5a00d;margin:0;cursor:pointer;min-width:0}
     }
     if (pop) return true;
     let p = null;
-    if (window.documentPictureInPicture && isSecureContext) {
+    if (window.documentPictureInPicture && isSecureContext && !enhSettings.plain) {
       try { p = await openDocPip(v); }
       catch (e) { if (e && e.name === 'NotAllowedError') throw e; p = null; }
     }
     if (!p) {
       p = await openProxyPip(v);
-      toast('Enhanced popout (basic controls): this page can’t use the newer popout window, so Chrome’s standard popout is showing the sharpened picture.');
+      if (!enhSettings.plain) toast('Enhanced popout (basic controls): this page can’t use the newer popout window, so Chrome’s standard popout is showing the sharpened picture.');
     }
     if (pop) { try { popTeardown(); } catch {} }
     popInstall(p, v);
@@ -1273,6 +1345,7 @@ input[type=range]{accent-color:#e5a00d;margin:0;cursor:pointer;min-width:0}
       if (es && typeof es === 'object') {
         if (Number.isFinite(+es.strength)) enhSettings.strength = Math.min(1, Math.max(0, +es.strength));
         enhSettings.vivid = !!es.vivid;
+        enhSettings.plain = !!es.plain;
       }
     }).catch(() => {});
   } catch {}
