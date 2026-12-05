@@ -18,7 +18,7 @@
     if (busy) return { ok: true, pending: true };
     busy = true;
     try {
-      // Enhanced popout (Plexbord 1.2.1): only exists while Enhance is on; content.js provides the hook.
+      // Enhanced popout: only exists while Enhance is on; content.js provides the hook.
       const pop = globalThis.__plexFloatPop;
       if (pop && pop.popped()) { await pop.close(); return { ok: true, popped: false }; }
       if (document.pictureInPictureElement) {
