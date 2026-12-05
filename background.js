@@ -36,6 +36,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     setState(sender.tab.id, message.popped).catch(() => {});
   // Screenshot fallback for streams that block frame reads. Needs activeTab (granted when the
   // toolbar icon or shortcut was used on this tab); otherwise Chrome refuses and we say so.
+  // "Back to tab" in the enhanced popout window: bring this tab and its window to the front.
+  if (message?.type === 'FLOAT_FOCUS_TAB') {
+    chrome.tabs.update(sender.tab.id, { active: true }).catch(() => {});
+    chrome.windows.update(sender.tab.windowId, { focused: true }).catch(() => {});
+    return false;
+  }
   if (message?.type === 'FLOAT_CAPTURE') {
     chrome.tabs.captureVisibleTab(sender.tab.windowId, { format: 'png' })
       .then(dataUrl => sendResponse({ ok: true, dataUrl }))

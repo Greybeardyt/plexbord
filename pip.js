@@ -2,7 +2,7 @@
   if (globalThis.__plexFloat) return;
   let busy = false;
   function video() {
-    const all = [...document.querySelectorAll('video')].filter(v => v.readyState >= 1 && v.videoWidth);
+    const all = [...document.querySelectorAll('video')].filter(v => v.id !== 'plex-float-proxy' && v.readyState >= 1 && v.videoWidth);
     all.sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight));
     return all[0] || null;
   }
@@ -18,12 +18,16 @@
     if (busy) return { ok: true, pending: true };
     busy = true;
     try {
+      // Enhanced popout (Plexbord 1.2.1): only exists while Enhance is on; content.js provides the hook.
+      const pop = globalThis.__plexFloatPop;
+      if (pop && pop.popped()) { await pop.close(); return { ok: true, popped: false }; }
       if (document.pictureInPictureElement) {
         await document.exitPictureInPicture();
         return { ok: true, popped: false };
       }
       const element = video();
       if (!element) return { ok: false, error: 'Start playing something in Plex first, then click Float.' };
+      if (pop && pop.wanted() && await pop.open(element)) return { ok: true, popped: true };
       if (!document.pictureInPictureEnabled || typeof element.requestPictureInPicture !== 'function')
         return { ok: false, error: 'Picture-in-Picture is unavailable or disabled in this browser.' };
       const disabled = element.disablePictureInPicture;
@@ -35,6 +39,7 @@
       }
       return { ok: true, popped: true };
     } catch (error) {
+      try { console.warn('[Plexbord] popout failed:', error && error.name, error && error.message); } catch {}
       return { ok: false, error: explain(error) };
     } finally {
       busy = false;

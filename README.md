@@ -1,6 +1,6 @@
 # Plexbord
 
-Plexbord (formerly **Plex Float**) is a Chrome/Brave extension (Manifest V3) that adds a few extras to the Plex web player: pop-out picture-in-picture, playback speed, volume boost, Sleepy mode, screenshots and Enhance (sharpening for older or blurry shows). Version 1.2.0.
+Plexbord (formerly **Plex Float**) is a Chrome/Brave extension (Manifest V3) that adds a few extras to the Plex web player: pop-out picture-in-picture, playback speed, volume boost, Sleepy mode, screenshots and Enhance (sharpening for older or blurry shows). Version 1.2.1.
 
 Made by greybord. Not affiliated with Plex or Brave.
 
@@ -43,13 +43,33 @@ This saves a PNG of the current frame at the video's full resolution (not the wi
 
 This sharpens the picture on your graphics card (contrast-adaptive sharpening, similar to the "enhanced" video view in some browsers), with a **Strength** slider and an optional **Vivid colour** boost. Off (the default) means nothing is added to the page. It only redraws when a new video frame arrives, so a paused video costs nothing. If your device can't keep up, Enhance turns itself off and tells you. Strength and Vivid colour are remembered, but Enhance itself starts off each time.
 
+#### Enhance in the popout (new in 1.2.1)
+
+Chrome's normal popout always shows the raw video, so it can't show the sharpened picture. So when **Enhance is on**, Float (the button, the toolbar icon or `Alt+Shift+P`) opens a small Plexbord window instead, built on Chrome's Document Picture-in-Picture (Chrome 116 or newer). It draws the sharpened picture and has its own controls:
+
+```
+[ sharpened video ]
+0:09 ───────●─────────────────── 1:40
+[−10] [▶/❚❚] [+10]        [🔊 ───●] 1× [↗ Back to tab]
+```
+
+- play/pause (or click the picture, or press Space), ±10 seconds (or the arrow keys), a seek bar, mute and volume, and the current speed. Change the speed from the Plex tab.
+- **Back to tab** closes the window and brings the Plex tab to the front. Closing the window with its X also returns everything to normal.
+- The controls appear when the mouse is over the window and stay visible while paused.
+- The video, sound, volume boost, speed and Sleepy mode all keep running in the Plex tab, so nothing changes about playback.
+- The popout keeps drawing when the Plex tab is in the background, because the popout window draws with its own animation frames. Drawing only runs while the video is playing.
+- Turning Enhance off while popped out switches to Chrome's normal popout, and turning it on while Chrome's popout is open switches to the enhanced one, without stopping playback. The same slow-device cut-off protects the popout. If it trips, Plexbord turns Enhance off and tries to reopen the normal popout.
+- **With Enhance off, Float is exactly the same Chrome popout as before.**
+
+If Document Picture-in-Picture isn't available (an older Chrome, or Plex opened over plain `http://` on a LAN address, which Chrome treats as not secure), Plexbord falls back to showing the sharpened picture in Chrome's normal popout window. The controls are then Chrome's own (play/pause and back to tab) and play/pause is passed through to Plex.
+
 ## When Plex streams from another server
 
 Sometimes Plex plays a video directly from a server address that's different from the page's address. In that case Chrome won't let extensions read the audio or the picture, so:
 
 - **Volume boost** shows a message and stays at 100%. Normal volume keeps working, and the sound is never muted.
 - **Screenshot** falls back to a screen capture of the video area. Chrome only allows this after you've used the Plexbord toolbar icon on that tab: click it twice (pop out, then back), then try again. These files end in `(screen).png` and are saved at screen size.
-- **Enhance** uses a lighter CSS sharpen filter instead of the graphics-card version.
+- **Enhance** uses a lighter CSS sharpen filter instead of the graphics-card version. That filter can't be carried into a popout window, so Float shows a message and uses Chrome's normal popout (without sharpening).
 
 Videos that Plex streams through the page itself (most transcodes and the usual app.plex.tv playback) work with all features.
 
@@ -57,7 +77,7 @@ Videos that Plex streams through the page itself (most transcodes and the usual 
 
 - With every option off, Plexbord behaves exactly like Plex Float 1.1.1. It doesn't write the playback rate, change audio, add a canvas or touch video styles.
 - Plexbord ignores changes to its own elements, updates at most 4 times a second, does no work while the mouse moves, and limits how often it writes anything to the video. If Plex keeps undoing a change, Plexbord stops fighting and leaves Plex in control. If something loops anyway, a safety switch turns the extras off and leaves just the Float button.
-- Version 1.1.0 froze Plex for some users. 1.1.1 fixed that, and 1.2.0 keeps the same protections for every new feature.
+- Version 1.1.0 froze Plex for some users. 1.1.1 fixed that, and 1.2.x keeps the same protections for every new feature. The popout adds no timers or page watchers while it is closed, ignores mouse movement (its hover effect is pure CSS) and stops drawing while the video is paused.
 
 ## Privacy
 
@@ -71,8 +91,8 @@ Permissions:
 ## Files
 
 - `manifest.json`: extension manifest
-- `pip.js`: picture-in-picture controller
+- `pip.js`: popout controller (native popout, or hands over to the enhanced popout when Enhance is on)
 - `content.js` and `player.css`: on-page buttons, speed, tools panel and features
-- `background.js`: toolbar, shortcut and screenshot fallback
+- `background.js`: toolbar, shortcut, screenshot fallback and back-to-tab
 - `activate.js`: toolbar entry point
 - `icons/`: extension icons (the greybord pixel wizard with a Plex chevron)

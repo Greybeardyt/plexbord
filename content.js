@@ -31,7 +31,7 @@
     toastTimer = setTimeout(() => el.remove(), 5500);
   }
   function state() {
-    const popped = !!document.pictureInPictureElement;
+    const popped = isPopped();
     try { chrome.runtime.sendMessage({ type: 'FLOAT_PIP_STATE', popped }).catch(() => {}); } catch {}
     reconcile();
   }
@@ -49,6 +49,8 @@
     finally { if (button) button.disabled = false; }
   }
   function currentVideo() { return controller.video && controller.video(); }
+  // The hidden helper <video> used by the captureStream popout is ours, never Plex's.
+  const isProxy = v => !!(v && v.id === 'plex-float-proxy');
   function isMainVideo(v) {
     return !!(v && v.tagName === 'VIDEO' && (v === currentVideo() || document.pictureInPictureElement === v || v.clientWidth >= 320));
   }
@@ -562,12 +564,34 @@ void main(){
   o = vec4(col, 1.0);
 }`;
   function setEnhance(on) {
-    if (!on) { enhanceOff(); refreshToolsUI(); return true; }
+    if (!on) {
+      const wasPop = !!pop;
+      if (wasPop) popTeardown();
+      enhanceOff(); refreshToolsUI();
+      if (wasPop) reopenNative('');      // Enhance off: go back to the plain native popout
+      return true;
+    }
     const v = currentVideo();
     if (!v) { toast('Start a video first, then turn on Enhance.'); return false; }
     const ok = enhanceAttach(v);
     refreshToolsUI();
+    // Already popped out with the plain native window: swap to the enhanced popout.
+    if (ok && enh && enh.mode === 'gl' && document.pictureInPictureElement && !pop) {
+      (async () => {
+        try { await document.exitPictureInPicture(); } catch {}
+        try { const r = await controller.toggle(); if (!r.ok) toast('Enhance is on, but the popout could not switch: ' + r.error); }
+        catch (e) { toast('Enhance is on, but the popout could not switch.'); }
+        state();
+      })();
+    }
     return ok;
+  }
+  // After the enhanced popout goes away because Enhance went off or failed: reopen the plain popout.
+  // Chrome only allows that shortly after a click, so if it refuses we say so.
+  function reopenNative(msg) {
+    controller.toggle().then(r => { if (!r.ok) toast((msg ? msg + ' ' : '') + 'The popout closed. Click Float for the normal popout.'); else if (msg) toast(msg); })
+      .catch(() => toast((msg ? msg + ' ' : '') + 'The popout closed. Click Float for the normal popout.'))
+      .finally(state);
   }
   function enhanceOff() {
     if (!enh) return;
@@ -586,23 +610,28 @@ void main(){
     removeEventListener('resize', enhanceResize);
     document.removeEventListener('fullscreenchange', enhanceResize, true);
   }
-  function enhanceDisable(msg) { enhanceOff(); refreshToolsUI(); if (panel) { closePanel(); } if (msg) toast(msg); }
+  function enhanceDisable(msg) {
+    const wasPop = !!pop;
+    if (wasPop) popTeardown();
+    enhanceOff(); refreshToolsUI(); if (panel) { closePanel(); }
+    if (wasPop) reopenNative(msg || ''); else if (msg) toast(msg);
+  }
   function enhanceAttach(v) {
     const now = performance.now();
     prune(enhAttaches, now, 10000);
     if (enhAttaches.length >= 5) { enhanceDisable('Enhance turned off: the player kept changing under it.'); return false; }
     enhAttaches.push(now);
     enhanceOff();
-    if (!mediaTainted(v) && attachGL(v)) return true;
-    return attachCss(v);
+    if (!mediaTainted(v) && attachGL(v)) { if (pop) popRebind(v); return true; }
+    const ok = attachCss(v);
+    if (pop) { popTeardown(); toast('Enhance is on, but this stream can’t be sharpened in the popout (it comes from another server). The popout closed; Float uses the normal popout.'); }
+    return ok;
   }
-  function attachGL(v) {
-    if (!v.requestVideoFrameCallback || !v.parentElement) return false;
-    const canvas = document.createElement('canvas');
-    canvas.id = 'plex-float-enhance';
-    canvas.setAttribute('aria-hidden', 'true');
+  // WebGL setup shared by the in-page overlay and the popout. Returns null when the browser won't
+  // give us WebGL2 or the video can't be read (cross-origin without CORS).
+  function glInit(canvas, v) {
     const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance', desynchronized: true });
-    if (!gl) return false;
+    if (!gl) return null;
     const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
     let prog;
     try {
@@ -610,7 +639,7 @@ void main(){
       gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
       gl.linkProgram(prog);
       if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
-    } catch { return false; }
+    } catch { return null; }
     gl.useProgram(prog);
     const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -619,17 +648,43 @@ void main(){
     for (const [k, val] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, val);
     // Cross-origin check: uploading a tainted frame throws a SecurityError.
     try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v); }
-    catch { try { gl.getExtension('WEBGL_lose_context')?.loseContext(); } catch {} return false; }
+    catch { try { gl.getExtension('WEBGL_lose_context')?.loseContext(); } catch {} return null; }
     const u = { px: gl.getUniformLocation(prog, 'px'), sharp: gl.getUniformLocation(prog, 'sharp'), vivid: gl.getUniformLocation(prog, 'vivid') };
+    return { canvas, gl, u, texW: v.videoWidth, texH: v.videoHeight };
+  }
+  // One sharpened draw of the current frame of v into r.canvas. Throws if the frame can't be read.
+  function glDraw(r, v, fit) {
+    const gl = r.gl;
+    if (v.videoWidth !== r.texW || v.videoHeight !== r.texH) {
+      r.texW = v.videoWidth; r.texH = v.videoHeight;
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
+    } else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, v);
+    const cw = r.canvas.width, ch = r.canvas.height, vw = v.videoWidth, vh = v.videoHeight;
+    let w = cw, h = ch;
+    if (fit !== 'fill') { const k = fit === 'cover' ? Math.max(cw / vw, ch / vh) : Math.min(cw / vw, ch / vh); w = Math.round(vw * k); h = Math.round(vh * k); }
+    gl.viewport(0, 0, cw, ch); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.viewport(Math.round((cw - w) / 2), Math.round((ch - h) / 2), w, h);
+    gl.uniform2f(r.u.px, 1 / vw, 1 / vh);
+    gl.uniform1f(r.u.sharp, enhSettings.strength);
+    gl.uniform1f(r.u.vivid, enhSettings.vivid ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  function attachGL(v) {
+    if (!v.requestVideoFrameCallback || !v.parentElement) return false;
+    const canvas = document.createElement('canvas');
+    canvas.id = 'plex-float-enhance';
+    canvas.setAttribute('aria-hidden', 'true');
+    const r = glInit(canvas, v);
+    if (!r) return false;
     v.parentElement.insertBefore(canvas, v.nextSibling);
-    enh = { mode: 'gl', video: v, canvas, gl, u, texW: v.videoWidth, texH: v.videoHeight, cb: 0, frames: 0, slow: 0, times: [], prevOpacity: v.style.opacity, hidden: false };
+    enh = Object.assign(r, { mode: 'gl', video: v, cb: 0, frames: 0, slow: 0, times: [], prevOpacity: v.style.opacity, hidden: false });
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); if (enh && enh.canvas === canvas) enhanceDisable('Enhance turned off: the graphics card reset.'); });
     addEventListener('resize', enhanceResize);
     document.addEventListener('fullscreenchange', enhanceResize, true);
     enhancePlace();
     enhanceDraw();
-    enh.cb = v.requestVideoFrameCallback(enhanceFrame);
-    toast('Enhance on.');
+    if (!enh.hidden) enh.cb = v.requestVideoFrameCallback(enhanceFrame);
+    if (!pop) toast('Enhance on.');
     return true;
   }
   function attachCss(v) {
@@ -666,7 +721,8 @@ void main(){
       enh.conv.setAttribute('kernelMatrix', `0 -${k} 0 -${k} ${c} -${k} 0 -${k} 0`);
       const f = 'url("#plex-float-sharpen")' + (enhSettings.vivid ? ' contrast(1.05) saturate(1.12)' : '');
       if (enh.video.style.filter !== f) enh.video.style.filter = f;
-    } else if (enh.video.paused) enhanceDraw();
+    } else if (pop) { pop.dirty = true; popKick(pop); }
+    else if (enh.video.paused) enhanceDraw();
   }
   function enhanceResize() { if (enh && enh.mode === 'gl') { enhancePlace(); if (enh.video.paused) enhanceDraw(); } }
   function enhancePlace() {
@@ -685,9 +741,10 @@ void main(){
   function enhanceDraw() {
     const e = enh;
     if (!e || e.mode !== 'gl') return;
-    const v = e.video, gl = e.gl;
-    // While popped out, show the plain video again and skip drawing.
-    const pip = document.pictureInPictureElement === v;
+    const v = e.video;
+    // While popped out (native window or Plexbord's enhanced popout), show the plain video in the
+    // tab again and skip drawing here; the enhanced popout draws for itself.
+    const pip = document.pictureInPictureElement === v || !!pop;
     if (pip !== e.hidden) {
       e.hidden = pip;
       e.canvas.style.visibility = pip ? 'hidden' : 'visible';
@@ -696,22 +753,8 @@ void main(){
     if (v.style.opacity !== wantOpacity) v.style.opacity = wantOpacity;
     if (pip || !v.videoWidth) return;
     const t0 = performance.now();
-    try {
-      if (v.videoWidth !== e.texW || v.videoHeight !== e.texH) {
-        e.texW = v.videoWidth; e.texH = v.videoHeight;
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
-      } else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, v);
-    } catch { enhanceDisable('Enhance turned off: this video can’t be read.'); return; }
-    const cw = e.canvas.width, ch = e.canvas.height, vw = v.videoWidth, vh = v.videoHeight;
-    const fit = e.fit;
-    let w = cw, h = ch;
-    if (fit !== 'fill') { const k = fit === 'cover' ? Math.max(cw / vw, ch / vh) : Math.min(cw / vw, ch / vh); w = Math.round(vw * k); h = Math.round(vh * k); }
-    gl.viewport(0, 0, cw, ch); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.viewport(Math.round((cw - w) / 2), Math.round((ch - h) / 2), w, h);
-    gl.uniform2f(e.u.px, 1 / vw, 1 / vh);
-    gl.uniform1f(e.u.sharp, enhSettings.strength);
-    gl.uniform1f(e.u.vivid, enhSettings.vivid ? 1 : 0);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    try { glDraw(e, v, e.fit); }
+    catch { enhanceDisable('Enhance turned off: this video can’t be read.'); return; }
     const dt = performance.now() - t0;
     e.times.push(dt); if (e.times.length > 90) e.times.shift();
     e.lastDraw = dt;
@@ -732,7 +775,8 @@ void main(){
       }
     }
     enhanceDraw();
-    if (enh === e) e.cb = e.video.requestVideoFrameCallback(enhanceFrame);
+    // Popped out: the tab canvas is idle, so stop the callback loop (it is re-armed on leave).
+    if (enh === e && !e.hidden) e.cb = e.video.requestVideoFrameCallback(enhanceFrame);
   }
   // A new episode/element while Enhance is on: move onto it.
   function enhanceFollow(v) {
@@ -741,8 +785,311 @@ void main(){
   }
   // Re-arm the frame callback after pause/seek (rVFC keeps going on its own while playing).
   function enhanceKick(v) {
-    if (enh && enh.mode === 'gl' && enh.video === v && !enh.cb) enh.cb = v.requestVideoFrameCallback(enhanceFrame);
+    if (enh && enh.mode === 'gl' && enh.video === v && !enh.cb && !enh.hidden) enh.cb = v.requestVideoFrameCallback(enhanceFrame);
   }
+
+  // ---- Enhanced popout (1.2.1) ------------------------------------------------------------------
+  // Chrome's native video popout always shows the raw <video>, so Enhance has no effect there. When
+  // Enhance is on and you press Float, Plexbord opens a Document Picture-in-Picture window and draws
+  // the sharpened picture into its own canvas, with small controls. The tab's video keeps playing
+  // (so audio, volume boost, Sleepy mode and speed all work as before). Without Document PiP (older
+  // Chrome, or an http:// Plex address, which Chrome treats as insecure) it falls back to a
+  // captureStream() video in the native popout. With Enhance off, none of this code runs.
+  //   doc kind:   the PiP window's own requestAnimationFrame drives drawing (it keeps firing while the
+  //               Plex tab is hidden); the loop only runs while the video is playing.
+  //   proxy kind: the tab's requestVideoFrameCallback while the tab is visible, a short timer while
+  //               it is hidden; also only while playing.
+  let pop = null;
+  const isPopped = () => !!document.pictureInPictureElement || !!pop;
+  const fmtTime = t => {
+    t = Math.max(0, Math.floor(+t || 0));
+    const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60;
+    return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0');
+  };
+  const POP_SVG = {
+    play: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M7 4.5v15l12-7.5z" fill="currentColor"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6.5 4.5h4v15h-4zM13.5 4.5h4v15h-4z" fill="currentColor"/></svg>',
+    vol: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" fill="currentColor"/><path d="M15 9a4 4 0 0 1 0 6M17.5 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+    mute: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" fill="currentColor"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+    back: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M13 4h7v7M20 4l-9 9M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  };
+  const POP_CSS = `
+html,body{margin:0;height:100%;background:#000;overflow:hidden;color:#eee;font:12px/1.3 system-ui,sans-serif;user-select:none}
+#stage{position:absolute;inset:0;background:#000}
+canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block}
+.bar{position:absolute;left:0;right:0;bottom:0;padding:22px 10px 8px;box-sizing:border-box;background:linear-gradient(transparent,rgba(0,0,0,.8));opacity:0;transition:opacity .2s;display:flex;flex-direction:column;gap:2px}
+body:hover .bar,body.paused .bar{opacity:1}
+.row{display:flex;align-items:center;gap:6px;min-width:0}
+.sp{flex:1}
+button{appearance:none;border:0;background:transparent;color:#eee;border-radius:5px;height:28px;min-width:28px;padding:0 6px;font:600 12px system-ui,sans-serif;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px}
+button:hover{background:rgba(255,255,255,.18)}
+input[type=range]{accent-color:#e5a00d;margin:0;cursor:pointer;min-width:0}
+.seek{flex:1}
+.vol{width:64px}
+.t{font-variant-numeric:tabular-nums;color:#ccc;white-space:nowrap}
+.spd{color:#e5a00d;font-weight:600;min-width:34px;text-align:center}
+`;
+  function popBuildUI(win, kindHandlers) {
+    const d = win.document;
+    d.title = 'Plexbord';
+    try { const sheet = new win.CSSStyleSheet(); sheet.replaceSync(POP_CSS); d.adoptedStyleSheets = [sheet]; }
+    catch { const st = d.createElement('style'); st.textContent = POP_CSS; d.head.append(st); }
+    const mk = (tag, cls, parent) => { const el = d.createElement(tag); if (cls) el.className = cls; if (parent) parent.append(el); return el; };
+    const btn = (label, title, parent, fn) => { const b = mk('button', '', parent); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title); if (label.startsWith('<')) b.innerHTML = label; else b.textContent = label; b.addEventListener('click', e => { e.stopPropagation(); fn(); }); return b; };
+    const stage = mk('div'); stage.id = 'stage'; d.body.append(stage);
+    const canvas = mk('canvas', '', stage);
+    const bar = mk('div', 'bar', stage);
+    const r1 = mk('div', 'row', bar);
+    const cur = mk('span', 't', r1); cur.textContent = '0:00';
+    const seek = mk('input', 'seek', r1); seek.type = 'range'; seek.min = 0; seek.max = 0; seek.step = 0.1; seek.value = 0; seek.setAttribute('aria-label', 'Seek');
+    const dur = mk('span', 't', r1); dur.textContent = '0:00';
+    const r2 = mk('div', 'row', bar);
+    const back10 = btn('−10', 'Back 10 seconds', r2, () => kindHandlers.skip(-10));
+    const play = btn(POP_SVG.play, 'Play / pause', r2, () => kindHandlers.toggle());
+    const fwd10 = btn('+10', 'Forward 10 seconds', r2, () => kindHandlers.skip(10));
+    mk('span', 'sp', r2);
+    const mute = btn(POP_SVG.vol, 'Mute', r2, () => kindHandlers.mute());
+    const vol = mk('input', 'vol', r2); vol.type = 'range'; vol.min = 0; vol.max = 1; vol.step = 0.05; vol.value = 1; vol.setAttribute('aria-label', 'Volume');
+    const spd = mk('span', 'spd', r2); spd.title = 'Playback speed (change it in the Plex tab)'; spd.textContent = '1×';
+    const home = btn(POP_SVG.back + '<span>Back to tab</span>', 'Back to tab', r2, () => kindHandlers.home());
+    stage.addEventListener('click', e => { if (e.target === stage || e.target === canvas) kindHandlers.toggle(); });
+    seek.addEventListener('input', () => { cur.textContent = fmtTime(seek.value); kindHandlers.seeking(true); });
+    seek.addEventListener('change', () => { kindHandlers.seekTo(+seek.value); kindHandlers.seeking(false); });
+    vol.addEventListener('input', () => kindHandlers.volume(+vol.value));
+    win.addEventListener('keydown', e => {
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.target && e.target.tagName === 'INPUT' && e.target.type === 'range' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown')) return;
+      if (e.key === ' ' || e.key === 'k') { e.preventDefault(); kindHandlers.toggle(); }
+      else if (e.key === 'ArrowLeft' || e.key === 'j') { e.preventDefault(); kindHandlers.skip(-10); }
+      else if (e.key === 'ArrowRight' || e.key === 'l') { e.preventDefault(); kindHandlers.skip(10); }
+      else if (e.key === 'm') { e.preventDefault(); kindHandlers.mute(); }
+    });
+    return { canvas, play, mute, vol, spd, seek, cur, dur, body: d.body };
+  }
+  // Reflect the source video's state in the popout controls. Called from media events (timeupdate is ~4/s).
+  function popSync(p) {
+    const u = p.ui; if (!u) return;
+    const v = p.v;
+    const paused = v.paused;
+    if (u.play.dataset.s !== (paused ? 'p' : 'r')) { u.play.dataset.s = paused ? 'p' : 'r'; u.play.innerHTML = paused ? POP_SVG.play : POP_SVG.pause; u.body.classList.toggle('paused', paused); }
+    const muted = v.muted || v.volume === 0;
+    if (u.mute.dataset.s !== (muted ? 'm' : 'u')) { u.mute.dataset.s = muted ? 'm' : 'u'; u.mute.innerHTML = muted ? POP_SVG.mute : POP_SVG.vol; }
+    if (!p.dragVol) { const vv = v.muted ? 0 : v.volume; if (+u.vol.value !== vv) u.vol.value = vv; }
+    const d = Number.isFinite(v.duration) ? v.duration : 0;
+    if (+u.seek.max !== d) { u.seek.max = d; u.seek.disabled = !d; u.dur.textContent = fmtTime(d); }
+    if (!p.seeking) { u.seek.value = v.currentTime; u.cur.textContent = fmtTime(v.currentTime); }
+    const rate = fmt(v.playbackRate);
+    if (u.spd.textContent !== rate) u.spd.textContent = rate;
+  }
+  const POP_EVENTS = ['play', 'pause', 'timeupdate', 'durationchange', 'volumechange', 'ratechange', 'loadedmetadata', 'emptied', 'ended'];
+  const POP_KICK_EVENTS = ['play', 'playing', 'seeked', 'loadeddata', 'canplay'];
+  function popBind(p, v) {
+    p.v = v;
+    p.onSync = () => popSync(p);
+    p.onKick = () => { p.dirty = true; popKick(p); };
+    for (const t of POP_EVENTS) v.addEventListener(t, p.onSync);
+    for (const t of POP_KICK_EVENTS) v.addEventListener(t, p.onKick);
+    if (p.proxy) {
+      p.onSrcPause = () => { if (!p.proxy.paused) p.proxy.pause(); };
+      p.onSrcPlay = () => { if (p.proxy.paused) p.proxy.play().catch(() => {}); };
+      v.addEventListener('pause', p.onSrcPause); v.addEventListener('play', p.onSrcPlay);
+    }
+  }
+  function popUnbind(p) {
+    const v = p.v; if (!v) return;
+    for (const t of POP_EVENTS) v.removeEventListener(t, p.onSync);
+    for (const t of POP_KICK_EVENTS) v.removeEventListener(t, p.onKick);
+    if (p.proxy) { v.removeEventListener('pause', p.onSrcPause); v.removeEventListener('play', p.onSrcPlay); }
+  }
+  function popPlace(p) {
+    const c = p.r.canvas, v = p.v;
+    let w, h;
+    if (p.win) { const dpr = p.win.devicePixelRatio || 1; w = Math.max(1, Math.round(p.win.innerWidth * dpr)); h = Math.max(1, Math.round(p.win.innerHeight * dpr)); }
+    else { w = v.videoWidth || 640; h = v.videoHeight || 360; }
+    const cap = 2560 * 1440;
+    if (w * h > cap) { const k = Math.sqrt(cap / (w * h)); w = Math.round(w * k); h = Math.round(h * k); }
+    if (c.width !== w) c.width = w;
+    if (c.height !== h) c.height = h;
+  }
+  function popKick(p) {
+    if (pop !== p) return;
+    if (p.win) { if (!p.raf) p.raf = p.win.requestAnimationFrame(popTick); }
+    else popSchedule(p);
+  }
+  function popDraw(p) {
+    const v = p.v;
+    if (!v.videoWidth) return true;
+    const t0 = performance.now();
+    try { glDraw(p.r, v, p.win ? 'contain' : 'fill'); }
+    catch { enhanceDisable('Enhance turned off: this video can’t be read.'); return false; }
+    if (p.track && p.track.requestFrame) p.track.requestFrame();
+    const dt = performance.now() - t0;
+    p.times.push(dt); if (p.times.length > 90) p.times.shift();
+    if (++p.frames % 30 === 0 && p.times.length >= 60) {
+      const avg = p.times.reduce((a, b) => a + b, 0) / p.times.length;
+      if (avg > 12) { enhanceDisable('Enhance turned off: your device couldn’t keep up with it.'); return false; }
+    }
+    return true;
+  }
+  function popFrameStep(p) {
+    const v = p.v;
+    if (p.placeDirty) { popPlace(p); p.placeDirty = false; p.dirty = true; }
+    const q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality().totalVideoFrames : -1;
+    if (p.dirty || q !== p.lastFrames) {
+      p.lastFrames = q; p.dirty = false;
+      if (!popDraw(p)) return false;
+    }
+    return true;
+  }
+  // doc kind: the popout window's own animation frames
+  function popTick() {
+    const p = pop; if (!p || !p.win) return;
+    p.raf = 0;
+    if (!popFrameStep(p) || pop !== p) return;
+    if (!p.v.paused && !p.v.ended) p.raf = p.win.requestAnimationFrame(popTick);
+  }
+  // proxy kind: video frames while the tab is visible, a short timer while it is hidden
+  function popSchedule(p) {
+    if (p.cb || p.timer) return;
+    const v = p.v;
+    if (document.visibilityState === 'visible' && v.requestVideoFrameCallback) p.cb = v.requestVideoFrameCallback(() => popProxyTick(p));
+    else p.timer = setTimeout(() => popProxyTick(p), 16);
+  }
+  function popProxyTick(p) {
+    p.cb = 0; p.timer = 0;
+    if (pop !== p) return;
+    if (!popFrameStep(p) || pop !== p) return;
+    if (!p.v.paused && !p.v.ended) popSchedule(p);
+  }
+  function popCancelLoops(p) {
+    if (p.raf && p.win) { try { p.win.cancelAnimationFrame(p.raf); } catch {} }
+    if (p.cb) { try { p.v.cancelVideoFrameCallback(p.cb); } catch {} }
+    clearTimeout(p.timer);
+    p.raf = p.cb = p.timer = 0;
+  }
+  function popTeardown() {
+    const p = pop; if (!p) return;
+    pop = null;
+    popCancelLoops(p); popUnbind(p);
+    try { removeEventListener('visibilitychange', p.onVis); document.removeEventListener('visibilitychange', p.onVis); } catch {}
+    try { const lose = p.r && p.r.gl && p.r.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); } catch {}
+    if (p.win) { try { p.win.removeEventListener('pagehide', p.onHide); p.win.close(); } catch {} }
+    if (p.proxy) {
+      try { if (document.pictureInPictureElement === p.proxy) document.exitPictureInPicture().catch(() => {}); } catch {}
+      try { p.proxy.pause(); p.stream && p.stream.getTracks().forEach(t => t.stop()); p.proxy.srcObject = null; p.proxy.remove(); } catch {}
+    }
+    // Back in the tab: show the sharpened canvas again.
+    if (enh && enh.mode === 'gl') { enhanceDraw(); enhanceKick(enh.video); }
+    refreshToolsUI();
+    state();
+  }
+  // New episode / element while popped out: follow it.
+  function popRebind(v) {
+    const p = pop; if (!p || p.v === v) return;
+    popUnbind(p); popBind(p, v);
+    p.lastFrames = -1; p.dirty = true; p.placeDirty = true;
+    popSync(p); popKick(p);
+  }
+  function popHandlers(getP) {
+    const V = () => { const p = getP(); return p && p.v; };
+    return {
+      toggle() { const v = V(); if (!v) return; if (v.paused) v.play().catch(() => {}); else v.pause(); },
+      skip(dt) { const v = V(); if (!v || !Number.isFinite(v.duration)) return; v.currentTime = Math.min(Math.max(0, v.currentTime + dt), v.duration); },
+      seekTo(t) { const v = V(); if (v && Number.isFinite(t)) v.currentTime = t; },
+      seeking(on) { const p = getP(); if (p) p.seeking = on; },
+      mute() { const v = V(); if (!v) return; if (v.muted || v.volume === 0) { v.muted = false; if (v.volume === 0) v.volume = 0.5; } else v.muted = true; },
+      volume(x) { const v = V(); if (!v) return; v.muted = x === 0; v.volume = x; },
+      home() {
+        try { chrome.runtime.sendMessage({ type: 'FLOAT_FOCUS_TAB' }).catch(() => {}); } catch {}
+        popTeardown();
+      }
+    };
+  }
+  async function openDocPip(v) {
+    const aspect = (v.videoWidth || 16) / (v.videoHeight || 9);
+    let w = Math.min(640, Math.round((screen.availWidth || 1280) * 0.4)); w = Math.max(w, 360);
+    const h = Math.round(w / aspect);
+    const win = await documentPictureInPicture.requestWindow({ width: w, height: h, disallowReturnToOpener: true });
+    let p = null;
+    try {
+      const handlers = popHandlers(() => p);
+      const ui = popBuildUI(win, handlers);
+      const r = glInit(ui.canvas, v);
+      if (!r) throw new Error('webgl');
+      p = { win, ui, r, v: null, raf: 0, cb: 0, timer: 0, dirty: true, placeDirty: true, lastFrames: -1, times: [], frames: 0, seeking: false };
+      p.onHide = () => { if (pop === p) { popTeardown(); } };
+      win.addEventListener('pagehide', p.onHide);
+      win.addEventListener('resize', () => { if (pop === p) { p.placeDirty = true; popKick(p); } });
+      return p;
+    } catch (e) { try { win.close(); } catch {} return null; }
+  }
+  async function openProxyPip(v) {
+    if (!document.pictureInPictureEnabled) throw new DOMException('Picture-in-Picture is disabled', 'NotSupportedError');
+    const canvas = document.createElement('canvas');
+    canvas.width = v.videoWidth; canvas.height = v.videoHeight;
+    const r = glInit(canvas, v);
+    if (!r) throw new DOMException('no webgl', 'NotSupportedError');
+    const stream = canvas.captureStream(0), track = stream.getVideoTracks()[0];
+    const proxy = document.createElement('video');
+    proxy.id = 'plex-float-proxy'; proxy.muted = true; proxy.playsInline = true; proxy.srcObject = stream;
+    proxy.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none;';
+    document.body.append(proxy);
+    const p = { proxy, stream, track, r, v: null, cb: 0, timer: 0, dirty: true, lastFrames: -1, times: [], frames: 0, seeking: false };
+    try {
+      p.v = v; popPlace(p); p.v = null;
+      glDraw(r, v, 'fill'); track.requestFrame();
+      await proxy.play();
+      await proxy.requestPictureInPicture();
+    } catch (e) { popTeardownProxyOnly(p); throw e; }
+    return p;                                        // caller installs it through popInstall
+  }
+  function popTeardownProxyOnly(p) {
+    try { p.stream.getTracks().forEach(t => t.stop()); p.proxy.remove(); } catch {}
+    try { p.r.gl.getExtension('WEBGL_lose_context')?.loseContext(); } catch {}
+  }
+  function popInstall(p, v) {
+    pop = p;
+    popBind(p, v);
+    if (p.proxy) {
+      p.proxy.addEventListener('pause', () => { if (pop === p && !v.paused && p.v === v) p.v.pause(); });
+      p.proxy.addEventListener('play', () => { if (pop === p && p.v.paused) p.v.play().catch(() => {}); });
+      p.onVis = () => { if (pop !== p) return; popCancelLoops(p); p.dirty = true; popKick(p); };
+      document.addEventListener('visibilitychange', p.onVis);
+    }
+    enhanceDraw();                                   // hides the tab canvas, shows the plain video
+    popSync(p); popKick(p);
+    refreshToolsUI();
+  }
+  // Called from Float (button, toolbar, shortcut) when Enhance is on. Returns true when the enhanced
+  // popout opened, false to let the caller use the native popout. Throws for user-activation errors.
+  async function popOpen(v) {
+    if (!enh || enh.mode !== 'gl') {
+      toast('Enhance can’t sharpen the popout for this stream (it comes from another server), so Float uses the normal popout.');
+      return false;
+    }
+    if (pop) return true;
+    let p = null;
+    if (window.documentPictureInPicture && isSecureContext) {
+      try { p = await openDocPip(v); }
+      catch (e) { if (e && e.name === 'NotAllowedError') throw e; p = null; }
+    }
+    if (!p) {
+      p = await openProxyPip(v);
+      toast('Enhanced popout (basic controls): this page can’t use the newer popout window, so Chrome’s standard popout is showing the sharpened picture.');
+    }
+    if (pop) { try { popTeardown(); } catch {} }
+    popInstall(p, v);
+    return true;
+  }
+  globalThis.__plexFloatPop = {
+    popped: () => !!pop,
+    wanted: () => !!enh && !stopped,
+    open: v => popOpen(v),
+    close: async () => { popTeardown(); },
+    // Diagnostics for the test harness: draw count and average CPU time per draw.
+    stats: () => pop ? { kind: pop.win ? 'doc' : 'proxy', frames: pop.frames, avgMs: pop.times.length ? pop.times.reduce((a, b) => a + b, 0) / pop.times.length : 0, rafPending: !!pop.raf } : null
+  };
+
 
   // ---- 1.0.0 launch button ---------------------------------------------------------------------
   // Find the row of icon buttons at the bottom-right of the Plex player.
@@ -788,7 +1135,7 @@ void main(){
     }, 3000);
   }
   function reconcile() {
-    const active = controller.supported() || !!document.pictureInPictureElement;
+    const active = controller.supported() || isPopped();
     if (!active) {
       closeMenu(); closePanel();
       if (button) { button.remove(); button = null; }
@@ -810,7 +1157,7 @@ void main(){
       anchor.parentElement.insertBefore(button, anchor);
     }
     ensureSpeed(anchor);
-    const popped = !!document.pictureInPictureElement;
+    const popped = isPopped();
     const label = popped ? 'Return video to tab (Alt+Shift+P)' : 'Float video (Alt+Shift+P)';
     if (button.title !== label) {
       button.title = label;
@@ -841,7 +1188,7 @@ void main(){
     // Circuit breaker: something is making us loop. Fall back to the plain 1.0.0 Float button.
     stopped = true;
     try { mo.disconnect(); } catch {}
-    closeMenu(); closePanel(); enhanceOff();
+    closeMenu(); closePanel(); if (pop) popTeardown(); enhanceOff();
     if (speedBtn) { speedBtn.remove(); speedBtn = null; }
     if (toolsBtn) { toolsBtn.remove(); toolsBtn = null; }
     try { console.warn('[Plexbord] extra controls disabled: runaway updates detected.'); } catch {}
@@ -868,7 +1215,10 @@ void main(){
   for (const type of ['keydown', 'keyup', 'keypress'])
     window.addEventListener(type, e => { if (e.target && e.target.closest && e.target.closest('#plex-float-tools-panel')) e.stopImmediatePropagation(); }, true);
   document.addEventListener('enterpictureinpicture', e => { state(); if (enh && enh.mode === 'gl') enhanceDraw(); }, true);
-  document.addEventListener('leavepictureinpicture', e => { state(); if (enh && enh.mode === 'gl') { enhanceDraw(); enhanceKick(enh.video); } }, true);
+  document.addEventListener('leavepictureinpicture', e => {
+    if (pop && pop.proxy && e.target === pop.proxy) popTeardown();    // user closed the captureStream popout
+    state(); if (enh && enh.mode === 'gl') { enhanceDraw(); enhanceKick(enh.video); }
+  }, true);
   // Mouse movement only reveals the buttons. It never runs reconcile (except to create the
   // buttons if they are missing, which is throttled like everything else).
   document.addEventListener('mousemove', () => { lastMouse = performance.now(); if (!button || !button.isConnected) schedule(); reveal(); }, true);
@@ -877,11 +1227,11 @@ void main(){
   // Every feature handler returns immediately when that feature is off.
   for (const type of ['loadedmetadata', 'emptied'])
     document.addEventListener(type, e => { if (e.target && e.target.tagName === 'VIDEO') schedule(); }, true);
-  document.addEventListener('loadstart', e => { if (e.target && e.target.tagName === 'VIDEO') boostCheckSourceChange(e.target); }, true);
+  document.addEventListener('loadstart', e => { if (e.target && e.target.tagName === 'VIDEO' && !isProxy(e.target)) boostCheckSourceChange(e.target); }, true);
   for (const type of ['play', 'loadeddata', 'canplay'])
     document.addEventListener(type, e => {
       const v = e.target;
-      if (!v || v.tagName !== 'VIDEO') return;
+      if (!v || v.tagName !== 'VIDEO' || isProxy(v)) return;
       applyLater(v);
       schedule();
       if (type !== 'canplay') {
@@ -891,7 +1241,7 @@ void main(){
       }
     }, true);
   for (const type of ['playing', 'ended'])
-    document.addEventListener(type, e => { if (sleepy && e.target && e.target.tagName === 'VIDEO') sleepyMedia(e); }, true);
+    document.addEventListener(type, e => { if (sleepy && e.target && e.target.tagName === 'VIDEO' && !isProxy(e.target)) sleepyMedia(e); }, true);
   document.addEventListener('seeked', e => { if (enh && e.target === enh.video) enhanceKick(e.target); }, true);
   document.addEventListener('ratechange', e => {
     if (speed === 1 || rateDisabled || stopped) return;          // default behaviour: do nothing
