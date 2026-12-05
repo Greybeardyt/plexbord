@@ -1,1 +1,5 @@
-Install: brave://extensions (or chrome://extensions) > Developer mode > Load unpacked > pick this folder. Refresh Plex, play something, move the mouse: a speed button and a Float button appear top-right of the page. Click the speed button (e.g. 1x) to pick 0.5x-3x; it is remembered, and at 1x the extension never touches playback. Also: toolbar icon or Alt+Shift+P. To update: Reload on the extensions page, then refresh Plex.
+Plexbord 1.2.0 (formerly Plex Float), by greybord.
+Install: brave://extensions (or chrome://extensions) > Developer mode > Load unpacked > pick this folder. Refresh Plex, play something, move the mouse: tools, speed (1x) and Float buttons appear top-right.
+Tools panel: Volume boost 100-300% (100% = untouched), Sleepy mode (one more episode autoplays, then it stops), Save screenshot (full-res PNG), Enhance (GPU sharpen + strength + vivid colour).
+Speed: 0.5x-3x, remembered; at 1x playback is never touched. Also: toolbar icon or Alt+Shift+P to pop out.
+To update: Reload on the extensions page, then refresh Plex.

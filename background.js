@@ -1,4 +1,4 @@
-﻿const TITLE = 'Plex Float: pop out / return to tab';
+﻿const TITLE = 'Plexbord: pop out / return to tab';
 function isPlex(url) {
   try {
     const u = new URL(url);
@@ -9,7 +9,7 @@ async function setState(tabId, popped) {
   await Promise.allSettled([
     chrome.action.setBadgeText({ tabId, text: popped ? 'OUT' : '' }),
     chrome.action.setBadgeBackgroundColor({ tabId, color: '#E5A00D' }),
-    chrome.action.setTitle({ tabId, title: popped ? 'Plex Float: return to tab' : TITLE })
+    chrome.action.setTitle({ tabId, title: popped ? 'Plexbord: return to tab' : TITLE })
   ]);
 }
 async function report(tabId, error) {
@@ -30,9 +30,17 @@ chrome.action.onClicked.addListener(tab => {
     else await report(tab.id, result?.error || 'Refresh Plex and try Float again.');
   }).catch(() => report(tab.id, 'Refresh Plex, then use the Float button over the video.'));
 });
-chrome.runtime.onMessage.addListener((message, sender) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!sender.tab?.id || sender.frameId !== 0 || !isPlex(sender.url)) return false;
   if (message?.type === 'FLOAT_PIP_STATE' && typeof message.popped === 'boolean')
     setState(sender.tab.id, message.popped).catch(() => {});
+  // Screenshot fallback for streams that block frame reads. Needs activeTab (granted when the
+  // toolbar icon or shortcut was used on this tab); otherwise Chrome refuses and we say so.
+  if (message?.type === 'FLOAT_CAPTURE') {
+    chrome.tabs.captureVisibleTab(sender.tab.windowId, { format: 'png' })
+      .then(dataUrl => sendResponse({ ok: true, dataUrl }))
+      .catch(e => sendResponse({ ok: false, error: String(e && e.message || e) }));
+    return true;
+  }
   return false;
 });

@@ -55,3 +55,42 @@
 }
 #plex-float-speed-menu button:hover { background: #ffffff18; }
 #plex-float-speed-menu button.plex-float-speed-current { color: #e5a00d; background: #ffffff12; }
+/* Plexbord tools button: just left of the speed button, same look. */
+#plex-float-tools.plex-float-inline {
+  display: inline-flex; align-items: center; justify-content: center; line-height: 0;
+}
+#plex-float-tools svg { display: block; width: 20px; height: 20px; pointer-events: none; }
+#plex-float-tools.plex-float-fixed {
+  position: fixed; top: 14px; right: 196px; z-index: 2147483646;
+  width: 32px; height: 32px; padding: 0; margin: 0;
+  display: inline-flex; align-items: center; justify-content: center; line-height: 0;
+  color: rgba(255,255,255,.65); background: transparent; border: 0; border-radius: 6px;
+  cursor: pointer; opacity: 0; pointer-events: none; transition: opacity .2s ease;
+}
+#plex-float-tools.plex-float-fixed.plex-float-visible { opacity: 1; pointer-events: auto; }
+#plex-float-tools.plex-float-fixed:hover { background: #ffffff20; }
+#plex-float-tools.plex-float-tools-on { color: #e5a00d; }
+#plex-float-tools { position: relative; }
+#plex-float-tools.plex-float-fixed { position: fixed; }
+#plex-float-moon {
+  position: absolute; top: -2px; right: -3px; pointer-events: none; line-height: 1;
+  color: #e5a00d; font: 700 12px/1 system-ui, sans-serif; text-shadow: 0 0 3px #000, 0 1px 2px #000;
+}
+#plex-float-tools-panel {
+  position: fixed; z-index: 2147483647; width: 230px; padding: 10px 12px 12px; box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 6px;
+  background: #202127; color: #eee; border: 1px solid #ffffff25; border-radius: 8px; box-shadow: 0 8px 32px #0006;
+  font: 13px/1.35 system-ui, sans-serif;
+}
+#plex-float-tools-panel .plex-float-title { font-weight: 700; color: #e5a00d; letter-spacing: .02em; margin-bottom: 2px; }
+#plex-float-tools-panel .plex-float-row { display: flex; justify-content: space-between; align-items: center; margin-top: 4px; }
+#plex-float-tools-panel .plex-float-val { color: #aaa; font-variant-numeric: tabular-nums; }
+#plex-float-tools-panel .plex-float-hint { color: #999; font-size: 11px; margin: -4px 0 2px 22px; }
+#plex-float-tools-panel .plex-float-check { display: flex; align-items: center; gap: 6px; margin-top: 4px; cursor: pointer; }
+#plex-float-tools-panel input[type=range] { width: 100%; margin: 0; accent-color: #e5a00d; cursor: pointer; }
+#plex-float-tools-panel input[type=checkbox] { accent-color: #e5a00d; margin: 0; cursor: pointer; }
+#plex-float-tools-panel .plex-float-action {
+  appearance: none; margin-top: 6px; padding: 7px 10px; border: 1px solid #ffffff25; border-radius: 6px;
+  background: #ffffff10; color: inherit; font: 600 12px/1.2 system-ui, sans-serif; cursor: pointer;
+}
+#plex-float-tools-panel .plex-float-action:hover { background: #ffffff20; }
